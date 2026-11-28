@@ -6,10 +6,13 @@ Run:  pip install -r requirements.txt
 Live data: current PM2.5 / US AQI + hourly forecast from the Open-Meteo
 Air Quality API (free, no key).  Everything else (air band, routine,
 purifier CADR, CO2 saved) is computed in this file with simple formulas.
-Gemini is not connected yet: "Ask SaafHawa" answers from the live
-reading + rules.
+Gen AI: "Ask SaafHawa" sends the question plus the live reading, the 48h
+forecast summary and the household profile to Google Gemini (REST API,
+key from Streamlit secrets GEMINI_API_KEY).  If no key is set or the call
+fails, it falls back to the rule-based answer.
 """
 import json
+import os
 import urllib.request
 
 import streamlit as st
@@ -74,6 +77,40 @@ def next_48h(data):
     start = next((i for i, t in enumerate(times) if t[:13] == now), 0)
     return [(t, v) for t, v in zip(times[start:start + 48], vals[start:start + 48]) if v is not None]
 
+
+
+GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"]
+
+
+def gemini_key():
+    try:
+        k = st.secrets.get("GEMINI_API_KEY")
+    except Exception:  # noqa: BLE001 - no secrets file locally
+        k = None
+    return k or os.environ.get("GEMINI_API_KEY")
+
+
+def ask_gemini(prompt, key):
+    """Call Gemini generateContent over REST. Returns (text, model) or raises."""
+    body = json.dumps({
+        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 600},
+    }).encode()
+    last = None
+    for model in GEMINI_MODELS:
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                out = json.load(r)
+            parts = out["candidates"][0]["content"]["parts"]
+            text = "".join(p.get("text", "") for p in parts).strip()
+            if text:
+                return text, model
+        except Exception as exc:  # noqa: BLE001 - try the next model
+            last = exc
+    raise RuntimeError(f"Gemini unavailable ({last})")
 
 def embed(html, height):
     """Animated HTML/JS block in an iframe (st.iframe on new Streamlit, components.html on older)."""
@@ -315,8 +352,11 @@ md(f"""
 """)
 
 # ---------------------------------------------------------------- ask
+GKEY = gemini_key()
+sub = ("Powered by Google Gemini, grounded in the live reading, forecast and your household."
+       if GKEY else "Answers come from the live reading above and simple rules.")
 md('<div class="card" style="animation-delay:.5s"><h3>💬 Ask SaafHawa</h3>'
-   '<div style="color:#5B6380;font-size:.9rem">Answers come from the live reading above and simple rules.</div></div>')
+   f'<div style="color:#5B6380;font-size:.9rem">{sub}</div></div>')
 q = st.text_input("Your question", placeholder="e.g. Is it safe for my 8-year-old to play outside this evening?",
                   label_visibility="collapsed")
 if st.button("✨ Get my plan") and q:
@@ -327,7 +367,31 @@ if st.button("✨ Get my plan") and q:
         lo_t, lo_v = min(pts, key=lambda p: p[1])
         peak = (f" In the next 48 hours PM2.5 is lowest around {lo_t[11:16]} on {lo_t[8:10]}/{lo_t[5:7]} ({lo_v} µg/m³) "
                 f"and highest around {hi_t[11:16]} on {hi_t[8:10]}/{hi_t[5:7]} ({hi_v} µg/m³) — plan outdoor time near the low.")
-    md(f'<div class="card" style="background:{soft}cc"><b>{emo} Air is {label}.</b> {advice}{sensitive}{peak}</div>')
+    rule_answer = f"<b>{emo} Air is {label}.</b> {advice}{sensitive}{peak}"
+    answer_html, tag = rule_answer, "Rule-based answer"
+    if GKEY:
+        fc = ", ".join(f"{t[8:10]}/{t[5:7]} {t[11:16]}={v}" for t, v in pts[::3]) if pts else "unavailable"
+        house = ", ".join(x for x, on in [("children", kids), ("elderly", elderly), ("asthma/heart condition", asthma),
+                                          ("burns incense/mosquito coils", incense)] if on) or "no sensitive members"
+        prompt = (
+            "You are SaafHawa, a friendly urban air-quality assistant for Indian families. Answer the user's question "
+            "in 3-6 short, practical sentences. Use ONLY the data below; do not invent readings. Mention specific "
+            "times from the forecast when relevant. If health is involved, add a brief note to consult a doctor for "
+            "symptoms. Reply in the same language as the question (English, Hindi or Hinglish).\n\n"
+            f"City: {city}\nCurrent PM2.5: {pm25} µg/m³, US AQI: {us_aqi}, band: {label} ({advice})\n"
+            f"Next 48h PM2.5 (every 3h, local time): {fc}\n"
+            f"Household: {house}; daily car commute {commute_km} km; bedroom {bedroom_sqft} sq ft "
+            f"(needs purifier CADR {cadr} m³/h).\n\nQuestion: {q}")
+        try:
+            with st.spinner("Asking Gemini…"):
+                text, model = ask_gemini(prompt, GKEY)
+            import html as _h
+            answer_html = _h.escape(text).replace("\n", "<br>")
+            tag = f"✨ Answered by Google Gemini ({model})"
+        except Exception:  # noqa: BLE001 - fall back to rules
+            tag = "Gemini didn't respond, showing the rule-based answer"
+    md(f'<div class="card" style="background:{soft}cc">{answer_html}'
+       f'<div style="margin-top:.5rem;font-size:.75rem;color:#6B7390">{tag}</div></div>')
 
 md('<div class="foot">Live data: Open-Meteo Air Quality API · Routine, CADR and CO₂ are computed in code · '
-   'Gemini not connected yet · Made with 💗 in Nashik</div>')
+   f'{"Gen AI: Google Gemini" if GKEY else "Gemini key not set"} · Made with 💗 in Nashik</div>')
