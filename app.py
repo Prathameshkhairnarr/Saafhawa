@@ -13,73 +13,21 @@ fails, it falls back to the rule-based answer.
 """
 import json
 import os
-import urllib.request
 
 import streamlit as st
 import streamlit.components.v1 as components
 
-CITIES = {
-    "Nashik": (19.9975, 73.7898),
-    "Pune": (18.5204, 73.8567),
-    "Mumbai": (19.0760, 72.8777),
-    "Bengaluru": (12.9716, 77.5946),
-    "Delhi": (28.6139, 77.2090),
-    "Hyderabad": (17.3850, 78.4867),
-}
-
-# CPCB-style PM2.5 bands -> label, advice, pastel colour, deep colour, emoji
-BANDS = [
-    (30, "Good", "Great day for outdoor activity.", "#B9F3D0", "#2E9E6A", "😊"),
-    (60, "Satisfactory", "Fine for most people; sensitive groups keep it light.", "#D7F5B1", "#6A9E1F", "🙂"),
-    (90, "Moderate", "Reduce prolonged outdoor exertion; mask on busy roads.", "#FFE9A8", "#B98A00", "😐"),
-    (120, "Poor", "Avoid outdoor exercise; keep windows shut at peak traffic hours.", "#FFD3B0", "#D9692B", "😷"),
-    (250, "Very Poor", "Stay indoors as much as possible; run a purifier in the bedroom.", "#FFB8C6", "#C9375A", "🤢"),
-    (10**9, "Severe", "Stay indoors; purifier on, seal gaps, no outdoor exercise.", "#D9C2F0", "#7B3FB5", "☠️"),
-]
-
-
-def aqi_band(pm25):
-    if pm25 is None:
-        return "Unknown", "Live reading unavailable — check again in a bit.", "#E3E8F0", "#5B6B82", "🌫️"
-    for limit, label, advice, soft, deep, emo in BANDS:
-        if pm25 <= limit:
-            return label, advice, soft, deep, emo
+from saafhawa_core import (
+    CITIES, MAX_QUESTION_CHARS, aqi_band, ask_gemini, build_prompt, build_routine, clean_question,
+    commute_co2_saved_km, forecast_summary, next_48h, purifier_cadr, rule_answer, safe_answer_html,
+)
+from saafhawa_core import fetch_aqi as _fetch_aqi
 
 
 @st.cache_data(ttl=600, show_spinner=False)
 def fetch_aqi(lat, lon):
-    """Open-Meteo air-quality API: current + hourly PM2.5, no key needed."""
-    url = (
-        "https://air-quality-api.open-meteo.com/v1/air-quality"
-        f"?latitude={lat}&longitude={lon}"
-        "&hourly=pm2_5,us_aqi&current=pm2_5,us_aqi&timezone=auto"
-    )
-    with urllib.request.urlopen(url, timeout=15) as resp:
-        return json.load(resp)
-
-
-def purifier_cadr(room_sqft, ceiling_ft=9):
-    """CADR (m³/h) needed for ~4 air changes/hour in the bedroom."""
-    volume_m3 = room_sqft * 0.0929 * ceiling_ft * 0.3048
-    return round(volume_m3 * 4)
-
-
-def commute_co2_saved_km(km_per_day, days=5):
-    """Rough CO2 saved per week by switching car -> metro/bus (0.12 kg/km)."""
-    return round(km_per_day * days * 0.12, 1)
-
-
-def next_48h(data):
-    """Slice the hourly forecast so it starts at the current hour."""
-    hourly = data.get("hourly") or {}
-    times, vals = hourly.get("time") or [], hourly.get("pm2_5") or []
-    now = ((data.get("current") or {}).get("time") or "")[:13]
-    start = next((i for i, t in enumerate(times) if t[:13] == now), 0)
-    return [(t, v) for t, v in zip(times[start:start + 48], vals[start:start + 48]) if v is not None]
-
-
-
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash"]
+    """Open-Meteo air-quality API: current + hourly PM2.5, no key needed (cached 10 min)."""
+    return _fetch_aqi(lat, lon)
 
 
 def gemini_key():
@@ -89,29 +37,6 @@ def gemini_key():
         k = None
     return k or os.environ.get("GEMINI_API_KEY")
 
-
-def ask_gemini(prompt, key):
-    """Call Gemini generateContent over REST. Returns (text, model) or raises."""
-    body = json.dumps({
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048,
-                             "thinkingConfig": {"thinkingBudget": 0}},
-    }).encode()
-    last = None
-    for model in GEMINI_MODELS:
-        req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            data=body, headers={"Content-Type": "application/json", "x-goog-api-key": key})
-        try:
-            with urllib.request.urlopen(req, timeout=25) as r:
-                out = json.load(r)
-            parts = out["candidates"][0]["content"]["parts"]
-            text = "".join(p.get("text", "") for p in parts).strip()
-            if text:
-                return text, model
-        except Exception as exc:  # noqa: BLE001 - try the next model
-            last = exc
-    raise RuntimeError(f"Gemini unavailable ({last})")
 
 def embed(html, height):
     """Animated HTML/JS block in an iframe (st.iframe on new Streamlit, components.html on older)."""
@@ -155,7 +80,7 @@ html, body, .stMarkdown, p, label { font-family: 'Poppins', sans-serif; }
 .hero h1 { font-size: 3rem; font-weight: 800; margin: 0; padding: 0;
   background: linear-gradient(90deg,#FF8FAB,#9D8DF1,#5EC8D8,#7ED957,#FF8FAB); background-size: 300% auto;
   -webkit-background-clip: text; background-clip: text; color: transparent; animation: shimmer 6s linear infinite; }
-.hero p { color:#5B6380; margin:.3rem 0 0; font-size:1.02rem; }
+.hero p { color:#4A5270; margin:.3rem 0 0; font-size:1.02rem; }
 .wind { display:inline-block; animation: sway 3s ease-in-out infinite; -webkit-text-fill-color: initial; }
 @keyframes shimmer { to { background-position: 300% center; } }
 @keyframes sway { 0%,100%{transform:rotate(-8deg)} 50%{transform:rotate(8deg) translateX(4px)} }
@@ -173,25 +98,31 @@ html, body, .stMarkdown, p, label { font-family: 'Poppins', sans-serif; }
 .stats { display:grid; grid-template-columns: 1fr 1fr; gap:.8rem; }
 .stat { border-radius:20px; padding:1rem; text-align:center; animation: pop .7s cubic-bezier(.2,1.4,.4,1) both; }
 .stat .big { font-size:2rem; font-weight:800; color:#3D4466; }
-.stat .lbl { font-size:.85rem; color:#5B6380; }
+.stat .lbl { font-size:.85rem; color:#4A5270; }
 @keyframes pop { from{opacity:0; transform:scale(.7)} to{opacity:1; transform:scale(1)} }
-.foot { text-align:center; color:#6B7390; font-size:.8rem; margin-top:1.5rem; position:relative; z-index:1; }
+.foot { text-align:center; color:#4A5270; font-size:.8rem; margin-top:1.5rem; position:relative; z-index:1; }
 .stButton>button { border-radius: 999px; border: none; color:#3D4466; font-weight:600;
   background: linear-gradient(90deg,#FFC8DD,#BDE0FE,#CDF5D8); background-size:200% auto; transition: .4s; }
 .stButton>button:hover { background-position: right center; transform: scale(1.04); color:#3D4466; }
+.stButton>button:focus-visible, input:focus-visible, [role="slider"]:focus-visible, [role="checkbox"]:focus-visible {
+  outline: 3px solid #3D4466 !important; outline-offset: 2px; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; }
+  .dot, .blob { display:none; } }
 @media (max-width: 600px) { .hero h1 { font-size: 2.2rem; } .stats { grid-template-columns: 1fr; } }
 </style>
-<div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+<div aria-hidden="true"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
 <div class="dot" style="left:8%;animation-duration:14s;animation-delay:0s"></div>
 <div class="dot" style="left:22%;width:6px;height:6px;animation-duration:11s;animation-delay:3s"></div>
 <div class="dot" style="left:41%;animation-duration:17s;animation-delay:6s"></div>
 <div class="dot" style="left:63%;width:7px;height:7px;animation-duration:12s;animation-delay:1s"></div>
 <div class="dot" style="left:80%;animation-duration:15s;animation-delay:4s"></div>
 <div class="dot" style="left:92%;width:5px;height:5px;animation-duration:10s;animation-delay:7s"></div>
-<div class="hero">
-<h1><span class="wind">🌬️</span> SaafHawa</h1>
-<p>Your family's winter-smog buddy · live air, a low-emission routine and indoor air hacks</p>
 </div>
+<header class="hero" role="banner">
+<h1 aria-label="SaafHawa"><span class="wind" aria-hidden="true">🌬️</span> SaafHawa</h1>
+<p>Your family's winter-smog buddy · live air, a low-emission routine and indoor air hacks</p>
+</header>
 """)
 
 city = st.selectbox("📍 Your city", list(CITIES), index=0)
@@ -230,6 +161,7 @@ else:
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;800&display=swap');
 body{{margin:0;background:transparent;font-family:Poppins,sans-serif}}
+@media (prefers-reduced-motion: reduce){{*{{animation:none!important;transition:none!important}}}}
 @keyframes in{{from{{opacity:0;transform:translateY(20px) scale(.97)}}to{{opacity:1;transform:none}}}}
 @keyframes pulse{{0%,100%{{transform:scale(1)}}50%{{transform:scale(1.12)}}}}
 @keyframes spin{{to{{transform:rotate(360deg)}}}}
@@ -240,21 +172,21 @@ body{{margin:0;background:transparent;font-family:Poppins,sans-serif}}
 <div style="background:linear-gradient(135deg,{soft},#ffffffcc);border-radius:26px;padding:22px;display:flex;
  align-items:center;gap:22px;flex-wrap:wrap;justify-content:center;box-shadow:0 12px 30px rgba(140,120,200,.18);
  animation:in .9s ease both;margin:6px">
- <svg width="180" height="180" viewBox="0 0 180 180">
+ <svg width="180" height="180" viewBox="0 0 180 180" role="img" aria-label="PM2.5 {pm25} micrograms per cubic metre, {label}, US AQI {us_aqi}">
   <circle cx="90" cy="90" r="74" fill="none" stroke="#ffffffaa" stroke-width="16"/>
   <circle class="ring" id="ring" cx="90" cy="90" r="74" fill="none" stroke="{deep}" stroke-width="16"
    stroke-linecap="round" stroke-dasharray="465" stroke-dashoffset="465" transform="rotate(-90 90 90)"/>
   <g class="orbit"><circle cx="90" cy="8" r="5" fill="{deep}" opacity=".6"/></g>
   <text x="90" y="88" text-anchor="middle" font-size="40" font-weight="800" fill="#3D4466" id="num">0</text>
-  <text x="90" y="112" text-anchor="middle" font-size="13" fill="#5B6380">PM2.5 µg/m³</text>
+  <text x="90" y="112" text-anchor="middle" font-size="13" fill="#4A5270">PM2.5 µg/m³</text>
  </svg>
  <div style="min-width:220px;max-width:360px">
-  <div style="font-size:14px;color:#5B6380">Air right now in <b>{city}</b></div>
-  <div style="display:flex;align-items:center;gap:10px"><span class="emo">{emo}</span>
+  <div style="font-size:14px;color:#4A5270">Air right now in <b>{city}</b></div>
+  <div style="display:flex;align-items:center;gap:10px"><span class="emo" aria-hidden="true">{emo}</span>
    <span style="font-size:34px;font-weight:800;color:{deep}">{label}</span></div>
   <div style="color:#3D4466;font-size:15px;margin:4px 0 10px">{advice}</div>
   <span style="background:#ffffffcc;border-radius:999px;padding:6px 14px;font-size:13px;color:#3D4466">US AQI <b id="aqi">0</b></span>
-  <div style="font-size:11px;color:#6B7390;margin-top:8px">Live from Open-Meteo · {when} local time</div>
+  <div style="font-size:11px;color:#4A5270;margin-top:8px">Live from Open-Meteo · {when} local time</div>
  </div>
 </div>
 <script>
@@ -266,6 +198,8 @@ document.getElementById('aqi').textContent=Math.round(aqi*e);if(p<1)requestAnima
 requestAnimationFrame(step);
 </script>"""
     embed(gauge, 260)
+    st.markdown(f'<p class="sr-only">Air right now in {city}: PM2.5 {pm25} µg/m³, {label}. {advice} US AQI {us_aqi}.</p>',
+                unsafe_allow_html=True)
 
     if pts:
         labels = [t[11:16] for t, _ in pts]
@@ -275,6 +209,7 @@ requestAnimationFrame(step);
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;600;800&display=swap');
 body{{margin:0;background:transparent;font-family:Poppins,sans-serif}}
+@media (prefers-reduced-motion: reduce){{*{{animation:none!important;transition:none!important}}}}
 #line{{stroke-dasharray:3000;stroke-dashoffset:3000;animation:draw 2.4s ease forwards}}
 #area{{opacity:0;animation:fade 1.2s 1.2s ease forwards}}
 @keyframes draw{{to{{stroke-dashoffset:0}}}} @keyframes fade{{to{{opacity:1}}}}
@@ -285,8 +220,8 @@ body{{margin:0;background:transparent;font-family:Poppins,sans-serif}}
 <div style="background:rgba(255,255,255,.7);border-radius:26px;padding:16px 18px 8px;margin:6px;
  box-shadow:0 12px 30px rgba(140,120,200,.15);position:relative;animation:in .9s .2s ease both">
 <div style="color:#3D4466;font-weight:600;font-size:16px">📈 PM2.5 forecast · next 48 hours</div>
-<div style="color:#6B7390;font-size:12px">Tap or hover the line · dashed lines = Good (30) and Poor (90) limits</div>
-<svg id="c" viewBox="0 0 760 230" style="width:100%;height:auto;margin-top:6px">
+<div style="color:#4A5270;font-size:12px">Tap or hover the line · dashed lines = Good (30) and Poor (90) limits</div>
+<svg id="c" role="img" aria-label="{forecast_summary(pts)}" viewBox="0 0 760 230" style="width:100%;height:auto;margin-top:6px">
  <defs>
   <linearGradient id="lg" x1="0" x2="1"><stop offset="0" stop-color="#9D8DF1"/><stop offset=".5" stop-color="#FF8FAB"/><stop offset="1" stop-color="#5EC8D8"/></linearGradient>
   <linearGradient id="ag" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#FFC8DD" stop-opacity=".8"/><stop offset="1" stop-color="#BDE0FE" stop-opacity=".1"/></linearGradient>
@@ -306,8 +241,8 @@ let d='';V.forEach((v,i)=>{{if(i==0){{d+=`M${{X(i)}},${{Y(v)}}`;return;}}const x
 document.getElementById('line').setAttribute('d',d);
 document.getElementById('area').setAttribute('d',d+` L${{X(n-1)}},${{H-P.b}} L${{X(0)}},${{H-P.b}} Z`);
 const g=document.getElementById('grid');let s='';
-[30,90].forEach(v=>{{if(v<mx)s+=`<line x1="${{P.l}}" x2="${{W-P.r}}" y1="${{Y(v)}}" y2="${{Y(v)}}" stroke="${{v==30?'#2E9E6A':'#D9692B'}}" stroke-dasharray="6 6" opacity=".5"/><text x="4" y="${{Y(v)+4}}" font-size="11" fill="#6B7390">${{v}}</text>`}});
-for(let i=0;i<n;i+=6)s+=`<text x="${{X(i)}}" y="${{H-8}}" font-size="11" fill="#6B7390" text-anchor="middle">${{L[i]}}</text>`;
+[30,90].forEach(v=>{{if(v<mx)s+=`<line x1="${{P.l}}" x2="${{W-P.r}}" y1="${{Y(v)}}" y2="${{Y(v)}}" stroke="${{v==30?'#2E9E6A':'#D9692B'}}" stroke-dasharray="6 6" opacity=".5"/><text x="4" y="${{Y(v)+4}}" font-size="11" fill="#4A5270">${{v}}</text>`}});
+for(let i=0;i<n;i+=6)s+=`<text x="${{X(i)}}" y="${{H-8}}" font-size="11" fill="#4A5270" text-anchor="middle">${{L[i]}}</text>`;
 g.innerHTML=s;
 const svg=document.getElementById('c'),dot=document.getElementById('dot'),tip=document.getElementById('tip');
 function mv(e){{const r=svg.getBoundingClientRect(),cx=(e.touches?e.touches[0].clientX:e.clientX)-r.left;
@@ -319,30 +254,25 @@ svg.addEventListener('mousemove',mv);svg.addEventListener('touchmove',mv,{{passi
 svg.addEventListener('mouseleave',()=>{{dot.setAttribute('opacity',0);tip.style.opacity=0;}});
 </script>"""
         embed(chart, 340)
+        st.caption(forecast_summary(pts))
+        with st.expander("View the 48-hour forecast as a table"):
+            st.table([{"Date": d, "Time": t, "PM2.5 (µg/m³)": v} for d, t, v in zip(days, labels, vals)])
 
 # ---------------------------------------------------------------- routine
-tips = []
-if commute_km > 0:
-    tips.append(("🚌", f"Swap the car for metro/bus on your {commute_km} km/day commute — "
-                       f"saves about <b>{commute_co2_saved_km(commute_km)} kg CO₂ a week</b>."))
-tips.append(("🪟", "Ventilate 7–9 AM only, when traffic PM2.5 is lowest; shut windows 6–9 PM."))
-if incense:
-    tips.append(("🕯️", "Skip incense/coils indoors — one stick can spike bedroom PM2.5 for hours."))
-if kids or elderly or asthma:
-    tips.append(("😷", "Sensitive members: N95 outdoors on Poor+ days, no morning jog when AQI is Poor or worse."))
+tips = build_routine(commute_km, kids=kids, elderly=elderly, asthma=asthma, incense=incense)
 
 rows = "".join(
-    f'<div class="tip" style="animation-delay:{0.15 * i:.2f}s"><span class="ic" style="animation-delay:{0.3 * i:.1f}s">{ic}</span><span>{txt}</span></div>'
+    f'<li class="tip" style="animation-delay:{0.15 * i:.2f}s"><span class="ic" aria-hidden="true" style="animation-delay:{0.3 * i:.1f}s">{ic}</span><span>{txt}</span></li>'
     for i, (ic, txt) in enumerate(tips)
 )
-md(f'<div class="card" style="animation-delay:.2s"><h3>✨ Your low-emission routine</h3>{rows}</div>')
+md(f'<div class="card" style="animation-delay:.2s"><h3><span aria-hidden="true">✨ </span>Your low-emission routine</h3><ul style="list-style:none;padding:0;margin:0">{rows}</ul></div>')
 
 # ---------------------------------------------------------------- numbers
 cadr = purifier_cadr(bedroom_sqft)
 co2 = commute_co2_saved_km(commute_km)
 md(f"""
 <div class="card" style="animation-delay:.35s">
-<h3>🧮 Worked out for your home</h3>
+<h3><span aria-hidden="true">🧮 </span>Worked out for your home</h3>
 <div class="stats">
 <div class="stat" style="background:linear-gradient(135deg,#E2ECFF,#F3E8FF);animation-delay:.5s">
 <div class="big">{cadr} m³/h</div><div class="lbl">Purifier CADR for your {bedroom_sqft} sq ft bedroom (4 air changes/hour). Buy by CADR, not brand claims.</div></div>
@@ -356,43 +286,29 @@ md(f"""
 GKEY = gemini_key()
 sub = ("Powered by Google Gemini, grounded in the live reading, forecast and your household."
        if GKEY else "Answers come from the live reading above and simple rules.")
-md('<div class="card" style="animation-delay:.5s"><h3>💬 Ask SaafHawa</h3>'
-   f'<div style="color:#5B6380;font-size:.9rem">{sub}</div></div>')
-q = st.text_input("Your question", placeholder="e.g. Is it safe for my 8-year-old to play outside this evening?",
-                  label_visibility="collapsed")
-if st.button("✨ Get my plan") and q:
-    sensitive = " Someone sensitive is at home, so be extra careful." if (kids or elderly or asthma) else ""
-    peak = ""
-    if pts:
-        hi_t, hi_v = max(pts, key=lambda p: p[1])
-        lo_t, lo_v = min(pts, key=lambda p: p[1])
-        peak = (f" In the next 48 hours PM2.5 is lowest around {lo_t[11:16]} on {lo_t[8:10]}/{lo_t[5:7]} ({lo_v} µg/m³) "
-                f"and highest around {hi_t[11:16]} on {hi_t[8:10]}/{hi_t[5:7]} ({hi_v} µg/m³) — plan outdoor time near the low.")
-    rule_answer = f"<b>{emo} Air is {label}.</b> {advice}{sensitive}{peak}"
-    answer_html, tag = rule_answer, "Rule-based answer"
-    if GKEY:
-        fc = ", ".join(f"{t[8:10]}/{t[5:7]} {t[11:16]}={v}" for t, v in pts[::3]) if pts else "unavailable"
-        house = ", ".join(x for x, on in [("children", kids), ("elderly", elderly), ("asthma/heart condition", asthma),
-                                          ("burns incense/mosquito coils", incense)] if on) or "no sensitive members"
-        prompt = (
-            "You are SaafHawa, a friendly urban air-quality assistant for Indian families. Answer the user's question "
-            "in 3-6 short, practical sentences. Use ONLY the data below; do not invent readings. Mention specific "
-            "times from the forecast when relevant. If health is involved, add a brief note to consult a doctor for "
-            "symptoms. Reply in the same language as the question (English, Hindi or Hinglish).\n\n"
-            f"City: {city}\nCurrent PM2.5: {pm25} µg/m³, US AQI: {us_aqi}, band: {label} ({advice})\n"
-            f"Next 48h PM2.5 (every 3h, local time): {fc}\n"
-            f"Household: {house}; daily car commute {commute_km} km; bedroom {bedroom_sqft} sq ft "
-            f"(needs purifier CADR {cadr} m³/h).\n\nQuestion: {q}")
-        try:
-            with st.spinner("Asking Gemini…"):
-                text, model = ask_gemini(prompt, GKEY)
-            import html as _h
-            answer_html = _h.escape(text).replace("\n", "<br>")
-            tag = f"✨ Answered by Google Gemini ({model})"
-        except Exception:  # noqa: BLE001 - fall back to rules
-            tag = "Gemini didn't respond, showing the rule-based answer"
-    md(f'<div class="card" style="background:{soft}cc">{answer_html}'
-       f'<div style="margin-top:.5rem;font-size:.75rem;color:#6B7390">{tag}</div></div>')
+md('<div class="card" style="animation-delay:.5s"><h3><span aria-hidden="true">💬 </span>Ask SaafHawa</h3>'
+   f'<div style="color:#4A5270;font-size:.9rem">{sub}</div></div>')
+q = st.text_input("Your question about the air (English, Hindi or Hinglish)", max_chars=MAX_QUESTION_CHARS,
+                  placeholder="e.g. Is it safe for my 8-year-old to play outside this evening?")
+if st.button("✨ Get my plan", help="Get an answer based on the live reading, forecast and your household"):
+    q = clean_question(q)
+    if not q:
+        st.info("Type a question first, for example: Can my kids play outside this evening?")
+    else:
+        answer_html = rule_answer(pm25, pts, sensitive=(kids or elderly or asthma))
+        tag = "Rule-based answer"
+        if GKEY:
+            prompt = build_prompt(city, pm25, us_aqi, pts, q, kids=kids, elderly=elderly, asthma=asthma,
+                                  incense=incense, commute_km=commute_km, bedroom_sqft=bedroom_sqft)
+            try:
+                with st.spinner("Asking Gemini…"):
+                    text, model = ask_gemini(prompt, GKEY)
+                answer_html = safe_answer_html(text)
+                tag = f"✨ Answered by Google Gemini ({model})"
+            except Exception:  # noqa: BLE001 - fall back to rules
+                tag = "Gemini didn't respond, showing the rule-based answer"
+        md(f'<div class="card" role="status" aria-live="polite" style="background:{soft}cc">{answer_html}'
+           f'<div style="margin-top:.5rem;font-size:.75rem;color:#4A5270">{tag}</div></div>')
 
 md('<div class="foot">Live data: Open-Meteo Air Quality API · Routine, CADR and CO₂ are computed in code · '
    f'{"Gen AI: Google Gemini" if GKEY else "Gemini key not set"} · Made with 💗 in Nashik</div>')
