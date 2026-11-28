@@ -79,7 +79,7 @@ def next_48h(data):
 
 
 
-GEMINI_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.0-flash"]
+GEMINI_MODELS = ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.0-flash"]
 
 
 def gemini_key():
@@ -94,7 +94,8 @@ def ask_gemini(prompt, key):
     """Call Gemini generateContent over REST. Returns (text, model) or raises."""
     body = json.dumps({
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 600},
+        "generationConfig": {"temperature": 0.4, "maxOutputTokens": 2048,
+                             "thinkingConfig": {"thinkingBudget": 0}},
     }).encode()
     last = None
     for model in GEMINI_MODELS:
